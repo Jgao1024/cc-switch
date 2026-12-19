@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Check, Loader2, Search } from "lucide-react";
 import {
   Dialog,
@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Notice } from "@/components/ui/notice";
 import {
   Select,
   SelectContent,
@@ -22,21 +22,20 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useUpdateModelPricing } from "@/lib/query/usage";
+import { modelInfoDevQueryOptions } from "@/lib/modelInfoDev";
+import { modelsDevQueryOptions } from "@/lib/modelsDev";
+import { resolveEntryPricing } from "@/lib/modelsDevAutoSync";
 import {
-  fetchModelsDevPricing,
+  flattenModelInfoModels,
   flattenModels,
-  formatPrice,
-  MODELS_DEV_QUERY_KEY,
-  MODELS_DEV_STALE_TIME_MS,
+  formatPriceLabel,
   type ModelsDevEntry,
 } from "@/lib/modelsDevPricing";
+import {
+  DEFAULT_MODEL_CATALOG_SOURCE,
+  type ModelCatalogSource,
+} from "@/types/usage";
 import { isTextEditableTarget } from "@/utils/domUtils";
-
-export {
-  flattenModels,
-  formatPrice,
-  normalizeModelIdForPricing,
-} from "@/lib/modelsDevPricing";
 
 // 全量约 5000 条：默认只展示最新发布的一批，搜索时才做全量匹配
 const DEFAULT_VISIBLE_ROWS = 50;
@@ -44,6 +43,7 @@ const MAX_VISIBLE_ROWS = 200;
 
 interface ModelsDevPickerDialogProps {
   open: boolean;
+  source?: ModelCatalogSource;
   onClose: () => void;
   /** 导入成功后调用（此时定价列表已刷新） */
   onImported: () => void;
@@ -51,6 +51,7 @@ interface ModelsDevPickerDialogProps {
 
 export function ModelsDevPickerDialog({
   open,
+  source = DEFAULT_MODEL_CATALOG_SOURCE,
   onClose,
   onImported,
 }: ModelsDevPickerDialogProps) {
@@ -61,24 +62,44 @@ export function ModelsDevPickerDialog({
   const [providerFilter, setProviderFilter] = useState("all");
   const [selected, setSelected] = useState<ModelsDevEntry | null>(null);
 
-  // 每次打开时重置选择与过滤条件
+  // 每次打开或切换数据源时重置选择与过滤条件
   useEffect(() => {
     if (open) {
       setSearch("");
       setProviderFilter("all");
       setSelected(null);
     }
-  }, [open]);
+  }, [open, source]);
 
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: MODELS_DEV_QUERY_KEY,
-    queryFn: fetchModelsDevPricing,
-    enabled: open,
-    staleTime: MODELS_DEV_STALE_TIME_MS,
+  const modelsDevQuery = useQuery({
+    ...modelsDevQueryOptions,
+    enabled: open && source === "models.dev",
     retry: 1,
   });
+  const modelInfoDevQuery = useQuery({
+    ...modelInfoDevQueryOptions,
+    enabled: open && source === "modelinfo.dev",
+    retry: 1,
+  });
+  const isLoading =
+    source === "modelinfo.dev"
+      ? modelInfoDevQuery.isLoading
+      : modelsDevQuery.isLoading;
+  const error =
+    source === "modelinfo.dev" ? modelInfoDevQuery.error : modelsDevQuery.error;
+  const refetch =
+    source === "modelinfo.dev"
+      ? modelInfoDevQuery.refetch
+      : modelsDevQuery.refetch;
 
-  const entries = useMemo(() => (data ? flattenModels(data) : []), [data]);
+  const entries = useMemo(() => {
+    if (source === "modelinfo.dev") {
+      return modelInfoDevQuery.data
+        ? flattenModelInfoModels(modelInfoDevQuery.data)
+        : [];
+    }
+    return modelsDevQuery.data ? flattenModels(modelsDevQuery.data) : [];
+  }, [modelInfoDevQuery.data, modelsDevQuery.data, source]);
 
   const providers = useMemo(() => {
     const map = new Map<string, string>();
@@ -124,13 +145,14 @@ export function ModelsDevPickerDialog({
     if (!selected) return;
 
     try {
+      const [pricing] = await resolveEntryPricing([selected]);
       await updatePricing.mutateAsync({
-        modelId: selected.normalizedId,
-        displayName: selected.modelName,
-        inputCost: formatPrice(selected.input),
-        outputCost: formatPrice(selected.output),
-        cacheReadCost: formatPrice(selected.cacheRead),
-        cacheCreationCost: formatPrice(selected.cacheWrite),
+        modelId: pricing.modelId,
+        displayName: pricing.displayName,
+        inputCost: pricing.inputCostPerMillion,
+        outputCost: pricing.outputCostPerMillion,
+        cacheReadCost: pricing.cacheReadCostPerMillion,
+        cacheCreationCost: pricing.cacheCreationCostPerMillion,
       });
 
       toast.success(
@@ -178,7 +200,10 @@ export function ModelsDevPickerDialog({
       >
         <DialogHeader>
           <DialogTitle>
-            {t("usage.modelsDevPickerTitle", "从 models.dev 导入定价")}
+            {t("usage.modelsDevPickerTitle", {
+              source,
+              defaultValue: `从 ${source} 导入定价`,
+            })}
           </DialogTitle>
           <DialogDescription>
             {t(
@@ -191,25 +216,25 @@ export function ModelsDevPickerDialog({
         <div className="flex flex-1 min-h-0 flex-col gap-3 px-6 py-4">
           {isLoading ? (
             <div className="flex flex-1 items-center justify-center">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+              <Loader2 className="h-6 w-6 animate-spin text-fg-3" />
             </div>
           ) : error ? (
-            <Alert variant="destructive">
-              <AlertDescription className="flex items-center justify-between gap-3">
-                <span>
-                  {t("usage.modelsDevLoadError", "加载 models.dev 数据失败")}:{" "}
-                  {error instanceof Error ? error.message : String(error)}
-                </span>
+            <Notice
+              tone="danger"
+              title={`${t("usage.modelsDevLoadError", {
+                source,
+                defaultValue: `加载 ${source} 数据失败`,
+              })}: ${error instanceof Error ? error.message : String(error)}`}
+              actions={
                 <Button
-                  variant="outline"
-                  size="sm"
+                  variant="neutral"
+                  size="compact"
                   onClick={() => refetch()}
-                  className="shrink-0"
                 >
                   {t("usage.modelsDevRetry", "重试")}
                 </Button>
-              </AlertDescription>
-            </Alert>
+              }
+            />
           ) : (
             <>
               <div className="flex items-center gap-2">
@@ -217,7 +242,10 @@ export function ModelsDevPickerDialog({
                   value={providerFilter}
                   onValueChange={setProviderFilter}
                 >
-                  <SelectTrigger className="w-44 shrink-0">
+                  <SelectTrigger
+                    className="w-48 shrink-0"
+                    aria-label={t("usage.providerFilter.title")}
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="z-[120] max-h-[min(24rem,var(--radix-select-content-available-height))]">
@@ -232,7 +260,7 @@ export function ModelsDevPickerDialog({
                   </SelectContent>
                 </Select>
                 <div className="relative flex-1">
-                  <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-2" />
                   <Input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
@@ -245,13 +273,13 @@ export function ModelsDevPickerDialog({
                 </div>
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto rounded-md border border-border/50">
+              <div className="flex-1 min-h-0 overflow-y-auto rounded-panel border border-border">
                 {filtered.length === 0 ? (
-                  <div className="flex h-full items-center justify-center py-8 text-sm text-muted-foreground">
+                  <div className="flex h-full items-center justify-center py-8 text-body text-fg-2">
                     {t("usage.modelsDevNoResults", "没有匹配的模型")}
                   </div>
                 ) : (
-                  <div className="divide-y divide-border/30">
+                  <div className="divide-y divide-border">
                     {visible.map((entry) => (
                       <div
                         key={entry.key}
@@ -260,12 +288,12 @@ export function ModelsDevPickerDialog({
                         onClick={() => toggleEntry(entry)}
                         className={`flex cursor-pointer items-center gap-3 px-3 py-2 ${
                           selected?.key === entry.key
-                            ? "bg-accent/50"
-                            : "hover:bg-muted/40"
+                            ? "bg-selected"
+                            : "hover:bg-subtle"
                         }`}
                       >
                         <Check
-                          className={`h-4 w-4 shrink-0 text-primary ${
+                          className={`h-4 w-4 shrink-0 text-fg-1 ${
                             selected?.key === entry.key
                               ? "visible"
                               : "invisible"
@@ -273,20 +301,20 @@ export function ModelsDevPickerDialog({
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium">
+                            <span className="truncate text-body font-medium">
                               {entry.modelName}
                             </span>
-                            <span className="shrink-0 text-xs text-muted-foreground">
+                            <span className="shrink-0 text-caption text-fg-2">
                               {entry.providerName}
                             </span>
                             {entry.releaseDate && (
-                              <span className="shrink-0 text-[10px] text-muted-foreground/70">
+                              <span className="shrink-0 text-badge text-fg-3">
                                 {entry.releaseDate}
                               </span>
                             )}
                           </div>
                           <div
-                            className="truncate font-mono text-xs text-muted-foreground"
+                            className="truncate font-mono text-caption text-fg-2"
                             title={entry.modelId}
                           >
                             {entry.normalizedId}
@@ -295,11 +323,11 @@ export function ModelsDevPickerDialog({
                         <div className="flex shrink-0 gap-3 text-right">
                           {priceColumns(entry).map((column) => (
                             <div key={column.label} className="w-16">
-                              <div className="text-[10px] text-muted-foreground">
+                              <div className="text-badge text-fg-2">
                                 {column.label}
                               </div>
-                              <div className="font-mono text-xs">
-                                ${formatPrice(column.value)}
+                              <div className="font-mono text-caption">
+                                {formatPriceLabel(column.value)}
                               </div>
                             </div>
                           ))}
@@ -307,7 +335,7 @@ export function ModelsDevPickerDialog({
                       </div>
                     ))}
                     {filtered.length > visible.length && (
-                      <div className="px-3 py-2 text-center text-xs text-muted-foreground">
+                      <div className="px-3 py-2 text-center text-caption text-fg-2">
                         {isFiltering
                           ? t("usage.modelsDevTruncated", {
                               shown: visible.length,
@@ -332,19 +360,22 @@ export function ModelsDevPickerDialog({
 
         <DialogFooter>
           <Button
-            variant="outline"
+            variant="neutral"
+            size="regular"
             onClick={onClose}
             disabled={updatePricing.isPending}
           >
             {t("common.cancel", "取消")}
           </Button>
           <Button
+            variant="solid"
+            size="regular"
             onClick={handleImport}
             disabled={!selected || updatePricing.isPending}
           >
             {updatePricing.isPending ? (
               <>
-                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin" />
                 {t("usage.modelsDevImporting", "导入中...")}
               </>
             ) : (

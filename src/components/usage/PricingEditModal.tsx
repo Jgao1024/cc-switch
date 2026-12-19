@@ -1,19 +1,25 @@
+import { HelpTip } from "@/components/ui/help-tip";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Save, Plus, Globe } from "lucide-react";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useUpdateModelPricing } from "@/lib/query/usage";
-import { isNonNegativeDecimalString, type ModelPricing } from "@/types/usage";
+import {
+  isNonNegativeDecimalString,
+  type ModelCatalogSource,
+  type ModelPricing,
+} from "@/types/usage";
 import { ModelsDevPickerDialog } from "./ModelsDevPickerDialog";
 
 interface PricingEditModalProps {
   open: boolean;
   model: ModelPricing;
   isNew?: boolean;
+  source?: ModelCatalogSource;
   onClose: () => void;
 }
 
@@ -23,6 +29,7 @@ export function PricingEditModal({
   open,
   model,
   isNew = false,
+  source,
   onClose,
 }: PricingEditModalProps) {
   const { t } = useTranslation();
@@ -88,6 +95,7 @@ export function PricingEditModal({
   return (
     <FullScreenPanel
       isOpen={open}
+      trackUnsavedChanges
       title={
         isNew
           ? t("usage.addPricing", "新增定价")
@@ -98,13 +106,11 @@ export function PricingEditModal({
         <Button
           type="submit"
           form="pricing-form"
+          variant="solid"
+          size="regular"
           disabled={updatePricing.isPending}
         >
-          {isNew ? (
-            <Plus className="h-4 w-4 mr-2" />
-          ) : (
-            <Save className="h-4 w-4 mr-2" />
-          )}
+          {isNew ? <Plus className="h-4 w-4" /> : <Save className="h-4 w-4" />}
           {updatePricing.isPending
             ? t("common.saving", "保存中...")
             : isNew
@@ -113,24 +119,32 @@ export function PricingEditModal({
         </Button>
       }
     >
-      {isNew && (
-        <div className="mb-6 flex items-center justify-between gap-3 rounded-md border border-border/50 bg-muted/20 px-3 py-2.5">
-          <p className="text-xs text-muted-foreground">
-            {t(
-              "usage.modelsDevHint",
-              "无需手动填写，可从 models.dev 选择模型定价",
-            )}
-          </p>
+      {isNew && source && (
+        <div className="mb-6 flex items-center gap-2 rounded-panel border border-border bg-subtle px-3 py-2.5">
           <Button
             type="button"
-            variant="outline"
-            size="sm"
+            variant="neutral"
+            size="compact"
             onClick={() => setIsPickerOpen(true)}
             className="shrink-0"
           >
-            <Globe className="mr-1.5 h-4 w-4" />
-            {t("usage.importFromModelsDev", "从 models.dev 导入")}
+            <Globe className="h-3.5 w-3.5" />
+            {t("usage.importFromModelsDev", {
+              source,
+              defaultValue: `从 ${source} 导入`,
+            })}
           </Button>
+          <HelpTip
+            title={t("usage.importFromModelsDev", {
+              source,
+              defaultValue: `从 ${source} 导入`,
+            })}
+          >
+            {t("usage.modelsDevHint", {
+              source,
+              defaultValue: `无需手动填写，可从 ${source} 选择模型定价`,
+            })}
+          </HelpTip>
         </div>
       )}
 
@@ -147,6 +161,7 @@ export function PricingEditModal({
               placeholder={t("usage.modelIdPlaceholder", {
                 defaultValue: "例如: claude-3-5-sonnet-20241022",
               })}
+              autoFocus
               required
             />
           </div>
@@ -165,6 +180,7 @@ export function PricingEditModal({
             placeholder={t("usage.displayNamePlaceholder", {
               defaultValue: "例如: Claude 3.5 Sonnet",
             })}
+            autoFocus={!isNew}
             required
           />
         </div>
@@ -244,9 +260,10 @@ export function PricingEditModal({
         </div>
       </form>
 
-      {isNew && isPickerOpen && (
+      {isNew && source && isPickerOpen && (
         <ModelsDevPickerDialog
           open={isPickerOpen}
+          source={source}
           onClose={() => setIsPickerOpen(false)}
           onImported={() => {
             setIsPickerOpen(false);
